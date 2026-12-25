@@ -94,7 +94,7 @@ def run(card, *, base=Path(".")):
                     "Sampled parents need one independently sampled manifest per replica"
                 )
             paths = [source["manifest"]] * count
-        if len(paths) != count:
+        if not isinstance(paths, (list, tuple)) or len(paths) != count:
             raise ValueError("Provide one manifest per replica")
         expected = "spectrum" if source["kind"] == "external_spectrum" else "parents"
         seen_samples = set()
@@ -111,6 +111,11 @@ def run(card, *, base=Path(".")):
             sample = ExternalProduction(base / paths[i], mass=float(card["mass_GeV"]))
             if sample.metadata["kind"] != expected:
                 raise ValueError("External manifest kind does not match scan source kind")
+            if (
+                source_records
+                and sample.metadata["coordinate_frame"] != source_records[0]["coordinate_frame"]
+            ):
+                raise ValueError("Replicas must share one coordinate frame")
             if expected == "parents":
                 if sample.sample_hash in seen_samples:
                     raise ValueError(
@@ -250,6 +255,7 @@ def run(card, *, base=Path(".")):
                 *package.joinpath("experiments/data").glob("*.json"),
                 package / "production/external.py",
                 package / "decay_runtime.py",
+                package / "runtime_generator.py",
                 package / "transport.py",
                 *(
                     package.parent / "funcs" / p

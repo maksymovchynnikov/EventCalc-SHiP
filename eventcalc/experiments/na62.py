@@ -617,8 +617,37 @@ def _integrate_cutflow(p, d, ids, q, w, o, mass, ctaus, groups, vertices, pmins,
     return result, photons, full_photon_control
 
 
-def evaluate_cutflow(batch, ids, groups, ctaus, pmins=(1.0, 10.0), nz=64):
+def _validate_hadrons(batch, ids, groups, nz):
+    """Validate dimensions and indices before passing them to compiled loops."""
+    if isinstance(nz, bool) or not isinstance(nz, int) or nz < 2:
+        raise ValueError("At least two vertex cells required")
     arrays, mass = batch.arrays()
+    ids, groups = np.asarray(ids), np.asarray(groups)
+    q = np.asarray(batch.charges, float)
+    if ids.shape != arrays[2].shape or not np.issubdtype(ids.dtype, np.integer):
+        raise ValueError("NA62 requires integer PDG IDs matching visibility")
+    if q.shape != ids.shape or not np.all(np.isfinite(q)):
+        raise ValueError("NA62 requires finite daughter charges")
+    if np.any((arrays[1][..., 3] > 0) & (ids == 0)):
+        raise ValueError("Nonpadding daughters require PDG IDs")
+    if (
+        groups.shape != (len(ids),)
+        or not np.issubdtype(groups.dtype, np.integer)
+        or np.any((groups < 0) | (groups >= 6))
+    ):
+        raise ValueError("Expected one terminal group from 0 to 5 per event")
+    return arrays, mass
+
+
+def evaluate_cutflow(batch, ids, groups, ctaus, pmins=(1.0, 10.0), nz=64):
+    arrays, mass = _validate_hadrons(batch, ids, groups, nz)
+    ctaus, pmins = np.asarray(ctaus, float), np.asarray(pmins, float)
+    if (
+        any(x.ndim != 1 or not x.size or not np.all(np.isfinite(x)) for x in (ctaus, pmins))
+        or np.any(ctaus <= 0)
+        or np.any(pmins < 0)
+    ):
+        raise ValueError("Expected positive lifetimes and nonnegative momentum cuts")
     p, d, v, w, o = arrays
     return _integrate_cutflow(
         p,
@@ -716,9 +745,7 @@ def accepted_cells(p, d, ids, q, w, o, mass, groups, vertices, nz):
 
 
 def prepare_hadrons(batch, ids, groups, nz=128):
-    if not isinstance(nz, int) or nz < 2:
-        raise ValueError("At least two vertex cells required")
-    arrays, mass = batch.arrays()
+    arrays, mass = _validate_hadrons(batch, ids, groups, nz)
     p, d, v, w, o = arrays
     values = accepted_cells(
         p,
@@ -787,18 +814,16 @@ class NA62Response:
             for n in (*LEPTON_SELECTIONS, *(f"hadronic_group_{i}" for i in range(6)))
         )
 
-    def prepare(self, batch):
-        arrays, mass = batch.arrays()
+    def _ids(self, batch):
         ids = np.asarray(batch.pdg_ids)
-        charges = np.asarray(batch.charges, float)
-        if ids.shape != arrays[2].shape or not np.issubdtype(ids.dtype, np.integer):
-            raise ValueError("NA62 requires integer daughter pdg_ids matching the visibility mask")
-        if charges.shape != ids.shape or not np.all(np.isfinite(charges)):
-            raise ValueError("NA62 requires finite daughter charges")
-        if np.any((arrays[1][..., 3] > 0) & (ids == 0)):
-            raise ValueError("Nonpadding daughters require PDG IDs")
-        a = prepare_leptons(batch, ids)
+        if ids.ndim != 2 or not np.issubdtype(ids.dtype, np.integer):
+            raise ValueError("NA62 requires integer pdg_ids for each daughter")
+        return ids
+
+    def prepare(self, batch):
+        ids = self._ids(batch)
         b = prepare_hadrons(batch, ids, classify(ids), nz=self.config.vertex_cells)
+        a = prepare_leptons(batch, ids)
         return PreparedAcceptance(
             np.r_[a.lower, b.lower],
             np.r_[a.upper, b.upper],
@@ -810,11 +835,11 @@ class NA62Response:
         )
 
     def cutflow(self, batch, ctaus):
-        self.prepare(batch)  # validate the same complete-event contract
+        ids = self._ids(batch)
         return evaluate_cutflow(
             batch,
-            batch.pdg_ids,
-            classify(batch.pdg_ids),
+            ids,
+            classify(ids),
             ctaus,
             pmins=(self.config.hadron_p_min_GeV,),
             nz=self.config.vertex_cells,

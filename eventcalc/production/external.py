@@ -123,7 +123,7 @@ class ExternalProduction:
         }
         if any(m.get(k) != v for k, v in required.items()):
             raise ValueError("Unsupported production schema, units, frame or normalization")
-        if not m.get("coordinate_frame"):
+        if not isinstance(m.get("coordinate_frame"), str) or not m["coordinate_frame"].strip():
             raise ValueError("An explicit coordinate_frame description is required")
         if not np.isfinite(mass) or mass <= 0 or float(m.get("mass_GeV", 0)) != float(mass):
             raise ValueError("Requested mass is not supplied; mass extrapolation is forbidden")
@@ -135,6 +135,10 @@ class ExternalProduction:
             str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in (self.path, self.array_path)
         }
         if m["kind"] == "parents":
+            if "production_probability" in m or "origin_m" in m:
+                raise ValueError(
+                    "Parent weights and origins already supply normalization and positions"
+                )
             self.parents = ParentBatch(
                 self.arrays["momenta"], self.arrays["origins"], self.arrays["weights"], self.mass
             ).validate()
