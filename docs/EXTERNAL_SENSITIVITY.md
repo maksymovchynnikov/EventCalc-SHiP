@@ -95,7 +95,7 @@ Weights are already integral contributions per incident particle for the entire
 file. They may be signed. Splitting a file into chunks must not renormalize it.
 Momenta must be finite, future on-shell four-vectors with the declared mass;
 stationary populations are rejected because the flight-distance engine does not
-represent them. Zero-weight and empty parent batches are allowed.
+represent them. Zero weights are allowed. Each parent manifest must contain at least one row.
 
 Coordinates must already match the experiment frame. No automatic target shift,
 material correction, beam smearing, or shower reweighting is applied. Put such
@@ -108,7 +108,7 @@ the angular and polarization assumptions of the selected existing decay model.
 
 Use `experiment.name` equal to `ship`, `na62`, `bebc` or `charm`. SHiP accepts
 its existing `geometry` and `selections`, either inside the experiment object or
-as legacy top-level fields. NA62 uses its named frozen response; set
+as legacy top-level fields. Define each field once. The scanner rejects conflicting or unused experiment settings. NA62 uses its named frozen response; set
 `experiment.config.vertex_cells` to change its hadronic vertex grid (default 128).
 The exposed momentum settings are fixed at hadron p>1 GeV and lepton p>10 GeV;
 other values are rejected to avoid silently inventing a different baseline.
@@ -132,7 +132,7 @@ reads and validates the existing decay resources directly. For sampled parents,
 use `kind: external_parents` and `replicas: ["parents0.json", "parents1.json"]`.
 Each parent replica must have distinct, independently generated arrays. A distinct
 hash cannot prove independence; independence remains the provider's responsibility.
-Spectrum replicas can share one manifest and use independent seeds, or specify
+Use the same coordinate frame description across replicas. The scanner checks the label, so the provider remains responsible for coordinate transformations. Spectrum replicas can share one manifest and use independent seeds, or specify
 one manifest per replica. Replicas are never made by relabeling chunks of a pool.
 
 `mass_GeV` in the scan is the propagated parent mass. For the existing inelastic-DM
@@ -199,17 +199,28 @@ pointing-boundary roots from the visible-pair momentum. Unsupported
 hadronic topologies retain their original rejection. The hadronic selection is an
 ideal-response projection, not a validated detector simulation or observed limit.
 
-Portable regression fixtures cover the original SHiP response, six NA62 mass
-points, and doubled NA62 vertex grids. The focused tests also cover analytic
-lifetime probabilities, disjoint intervals, signed cancellation, scaling, source
-validation, and production-independent decay initialization. Run:
+## Checking a result
 
-```sh
-python -m unittest discover -s tests -p 'test_sensitivity.py'
-python -m unittest discover -s tests -p 'test_experiment_response.py'
-python -m unittest discover -s tests -p 'test_external_production.py'
-python -m unittest discover -s tests -p 'test_decay_runtime.py'
-python -m unittest discover -s tests -p 'test_na62*.py'
-python -m unittest discover -s tests -p 'test_response_baselines.py'
-python -m unittest discover -s tests -p 'test_bebc_charm.py'
-```
+Use the paired examples above to check the input conversion. Compare every
+selection in the two grids, including the replica errors. The examples share
+parent draws, so agreement only tests the two input paths. The accompanying
+validation branch contains the independent calculations and regression fixtures.
+
+For external scans, `chunk_size` controls the production reader. The decay
+adapter regrouping step uses blocks of 4096 parents, including a shorter final
+block. A separate seeded permutation assigns channel groups to parents before
+boosting, then restores the original event order. This avoids correlating
+channel choice with energy, origin or signed weight in ordered samples.
+Multi-channel runtime scans also use the permutation, so their seeded results
+can change. Legacy single-channel scans retain their previous ordering.
+
+The scan writes metadata schema 3. Existing yield and uncertainty arrays retain
+their names. The BEBC and CHARM efficiency applies once to selected outputs and
+leaves the volume column unchanged. The two NA62 lepton volume columns share
+one denominator and must never be added together.
+
+For narrow intervals or strong signed cancellation, compare the default grid
+with `"response_nodes": null` for exact integration. Use absolute differences
+near zero. Double NA62 `vertex_cells` separately to check hadronic acceptance.
+Exact lifetime integration cannot remove a detector approximation or correct
+a mismatched production spectrum.

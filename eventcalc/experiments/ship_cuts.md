@@ -60,3 +60,8 @@ are strict; aperture boundaries have no effect on a continuous integral.
 `funcs.ship_setup` settings. The other geometry defaults and the five selections
 are defined in the companion module. Update this table whenever those defaults
 or their interpretation change.
+
+The [dark-photon study](https://arxiv.org/abs/2409.11096)
+also uses a 32 to 82 m longitudinal volume. The numerical aperture and field
+here follow EventCalc. A comparison of published reach requires matching the
+flux and reconstruction assumptions as well as this geometry.

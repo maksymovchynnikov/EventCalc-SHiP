@@ -1,6 +1,6 @@
 {
   "status": "raster_digitization_not_exact_experimental_card",
-  "source_pdf": "iterations\\iteration_03\\sources\\NA62_leptonic_2312.12055v2.pdf",
+  "source_pdf": "https://arxiv.org/pdf/2312.12055v2",
   "source_sha256": "d9ead5b8b1c7dfc376f11fe6d2cc3f2ddad6294ff899d22484edf9d026139690",
   "pdf_page": 3,
   "figure": 2,
