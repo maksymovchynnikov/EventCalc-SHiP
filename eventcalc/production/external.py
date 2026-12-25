@@ -53,6 +53,33 @@ def _edges(theta,energy):
     return t,e
 
 
+def decay_blocks(parents, size=4096):
+    """Keep decay RNG block boundaries independent of production I/O chunks."""
+    if not isinstance(size,int) or size<1: raise ValueError("Positive block size required")
+    pending = []
+    used = 0
+    def combine():
+        return ParentBatch(*(np.concatenate([getattr(b, key) for b in pending])
+                             for key in ("momenta","origins","weights")), pending[0].mass)
+    for batch in parents:
+        batch = batch.validate()
+        if pending and pending[0].mass != batch.mass:
+            raise ValueError("Cannot combine parent samples at different masses")
+        start = 0
+        while start < len(batch.weights):
+            end = min(start + size - used, len(batch.weights))
+            sl = slice(start,end)
+            pending.append(ParentBatch(batch.momenta[sl],batch.origins[sl],batch.weights[sl],batch.mass))
+            used += end-start
+            start=end
+            if used==size:
+                yield combine()
+                pending.clear()
+                used=0
+    if used:
+        yield combine()
+
+
 class ExternalProduction:
     """One exact mass per manifest; interpolation and normalization are never inferred."""
     def __init__(self, manifest, *, mass):
@@ -74,6 +101,13 @@ class ExternalProduction:
         self.hashes={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in (self.path,self.array_path)}
         if m['kind']=='parents':
             self.parents=ParentBatch(self.arrays['momenta'],self.arrays['origins'],self.arrays['weights'],self.mass).validate()
+            if not len(self.parents.weights):
+                raise ValueError("An empty parent sample cannot estimate a yield")
+            # Archive compression and extra fields must not defeat duplicate checks.
+            digest=hashlib.sha256()
+            for array in (self.parents.momenta,self.parents.origins,self.parents.weights):
+                digest.update(array)
+            self.sample_hash=digest.hexdigest()
         elif m['kind']=='spectrum':
             self.theta,self.energy=_edges(self.arrays['theta_edges'],self.arrays['energy_edges'])
             self.probabilities=np.asarray(self.arrays['bin_probabilities'],float)

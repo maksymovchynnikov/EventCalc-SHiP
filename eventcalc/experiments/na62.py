@@ -12,6 +12,7 @@ import numpy as np
 from numba import njit
 
 from eventcalc.sensitivity import Geometry, PreparedAcceptance, Selection
+from eventcalc.experiments.pair import PairCuts, transverse_mass as transverse_mass
 from eventcalc.transport import dipole_displacement
 
 # Configuration and geometry
@@ -54,66 +55,6 @@ STAGES=('cylinder_volume','restricted_fv','two_opposite_hadron_tracks','track_p_
         'track_aperture_proxy','separation_straw','separation_lkr','photons_reconstructed','hadronic_pointing')
 
 # Selection and transport primitives
-
-@dataclass(frozen=True)
-class PairCuts:
-    """Exactly two visible charged daughters. Thresholds are independent options.
-
-    No hidden efficiency, transverse-mass, PID or neutral-veto approximation.
-    Charge and visible arrays must be supplied, so invisible daughters survive
-    in the full event record but do not count as detected tracks.
-    """
-    track_p_min: float = 0.
-    pair_energy_min: float = 0.
-    opposite_charge: bool = True
-    transverse_mass_max: float | None = None
-
-    def __post_init__(self):
-        if not np.all(np.isfinite([self.track_p_min, self.pair_energy_min])) or min(self.track_p_min, self.pair_energy_min) < 0:
-            raise ValueError('Thresholds must be finite and nonnegative')
-        if self.transverse_mass_max is not None and (not np.isfinite(self.transverse_mass_max) or self.transverse_mass_max <= 0):
-            raise ValueError('Transverse mass bound must be positive')
-
-    def select(self, p4, charge, visible, *, transverse_axis=None):
-        # Last axis: px,py,pz,E. Padded daughters must have visible=False.
-        p4, charge, visible = np.asarray(p4, float), np.asarray(charge, float), np.asarray(visible, bool)
-        if p4.ndim != 3 or p4.shape[2] != 4 or charge.shape != p4.shape[:2] or visible.shape != charge.shape:
-            raise ValueError('Expected p4 (N,D,4), charge/visible (N,D)')
-        if not np.all(np.isfinite(p4)) or not np.all(np.isfinite(charge)) or np.any(p4[..., 3] < 0):
-            raise ValueError('Invalid daughter record')
-        tracks = visible & (charge != 0)
-        pair = (tracks.sum(axis=1) == 2) & (visible.sum(axis=1) == 2)
-        track_pass = np.all(~tracks | (np.linalg.norm(p4[..., :3], axis=2) > self.track_p_min), axis=1)
-        energy_pass = np.sum(np.where(tracks, p4[..., 3], 0.), axis=1) > self.pair_energy_min
-        opposite = (np.sum(np.where(tracks, charge, 0.), axis=1) == 0) if self.opposite_charge else True
-        mt_pass = True
-        if self.transverse_mass_max is not None:
-            if transverse_axis is None:
-                raise ValueError('Transverse-mass selection requires an explicit reference axis')
-            summed = np.sum(np.where(tracks[..., None], p4, 0.), axis=1)
-            mt_pass = transverse_mass(summed, transverse_axis) < self.transverse_mass_max
-        return pair & track_pass & energy_pass & opposite & mt_pass
-
-
-def transverse_mass(pair_p4, axis):
-    """sqrt(M_pair^2 + pT_pair^2) + pT_pair, with caller-defined axis.
-
-    The source's HNL cut must not silently become a validated DP/iDM cut.
-    """
-    a = np.asarray(pair_p4, float)
-    n = np.broadcast_to(np.asarray(axis, float), a[..., :3].shape)
-    if a.ndim != 2 or a.shape[1] != 4 or not np.all(np.isfinite(a)) or not np.all(np.isfinite(n)):
-        raise ValueError('Expected finite pair four-vectors and axes')
-    length = np.linalg.norm(n, axis=1)
-    if np.any(length == 0): raise ValueError('Reference axis must be nonzero')
-    n = n / length[:, None]
-    p = a[:, :3]
-    m2 = a[:, 3]**2 - np.sum(p*p, axis=1)
-    if np.any(a[:, 3] < 0) or np.any(m2 < -1e-10 * np.maximum(a[:, 3]**2, 1)):
-        raise ValueError('Pair four-vector must be future timelike or null')
-    pt = np.linalg.norm(p - np.sum(p*n, axis=1)[:, None]*n, axis=1)
-    return np.sqrt(np.maximum(m2, 0) + pt**2) + pt
-
 
 @dataclass(frozen=True)
 class ElectronFV:
@@ -345,7 +286,7 @@ def prepare_leptons(batch,pdg):
     for ci,channel in enumerate(['ee','mumu']):
         low=105.
         extra=np.where(has_invisible[:,None] & np.isfinite(pointing_roots[channel]),pointing_roots[channel],180.)
-        breaks=np.column_stack([np.full(len(p),low),np.full(len(p),180.),np.full(len(p),vertices[2,0]),all_roots,extra])
+        breaks=np.column_stack([np.full(len(p),low),o[:,2],np.full(len(p),180.),np.full(len(p),vertices[2,0]),all_roots,extra])
         breaks=np.sort(np.clip(breaks,low,180.),axis=1)
         lo,hi=breaks[:,:-1],breaks[:,1:];mid=(lo+hi)/2
         xyz=np.empty(mid.shape+(3,));xyz[...,:2]=alpha[:,None,:]+mid[...,None]*beta[:,None,:];xyz[...,2]=mid
@@ -451,6 +392,13 @@ def transport(alpha,beta,d,q):
 
 
 @njit(cache=True)
+def flight_cell(index, width, production_z):
+    """Only integrate and sample the part downstream of production."""
+    start = 105. + index * width
+    return max(start, production_z), start + width
+
+
+@njit(cache=True)
 def _integrate_cutflow(p,d,ids,q,w,o,mass,ctaus,groups,vertices,pmins,nz):
     # [threshold scenario, lifetime, stage, terminal-state group]
     result=np.zeros((len(pmins),len(ctaus),9,6))
@@ -462,11 +410,13 @@ def _integrate_cutflow(p,d,ids,q,w,o,mass,ctaus,groups,vertices,pmins,nz):
         beta=p[i,:2]/p[i,2];alpha=o[i,:2]-o[i,2]*beta
         a,b,sa,sb,ga,gb,ok=transport(alpha,beta,d[i],q[i])
         for iz in range(nz):
-            lo=105.+iz*dz;hi=lo+dz;z=(lo+hi)/2
+            lo,hi=flight_cell(iz,dz,o[i,2])
+            if hi<=lo:continue
+            z=(lo+hi)/2
             prob=np.zeros(len(ctaus))
             for c in range(len(ctaus)):
                 rate=mass/p[i,2]/ctaus[c]
-                prob[c]=w[i]*np.exp(-(lo-o[i,2])*rate)*(-np.expm1(-dz*rate))
+                prob[c]=w[i]*np.exp(-(lo-o[i,2])*rate)*(-np.expm1(-(hi-lo)*rate))
             for s in range(len(pmins)):
                 flags,ng,allg=decisions(z,alpha,beta,d[i],ids[i],q[i],a,b,sa,sb,ga,gb,ok,vertices,pmins[s])
                 for c in range(len(ctaus)):
@@ -504,7 +454,8 @@ def accepted_cells(p,d,ids,q,w,o,mass,groups,vertices,nz):
         a,b,sa,sb,ga,gb,ok=transport(alpha,beta,d[i],q[i])
         start=-1.
         for iz in range(nz):
-            lo=105.+iz*dz;hi=lo+dz
+            lo,hi=flight_cell(iz,dz,o[i,2])
+            if hi<=lo:continue
             flags,ng,allg=decisions((lo+hi)/2,alpha,beta,d[i],ids[i],q[i],a,b,sa,sb,ga,gb,ok,vertices,1.)
             if flags[8] and start<0:start=lo
             if start>=0 and (not flags[8] or iz==nz-1):
@@ -561,6 +512,8 @@ class NA62Response:
             raise ValueError('NA62 requires integer daughter pdg_ids matching the visibility mask')
         if charges.shape != ids.shape or not np.all(np.isfinite(charges)):
             raise ValueError('NA62 requires finite daughter charges')
+        if np.any((arrays[1][...,3]>0) & (ids==0)):
+            raise ValueError("Nonpadding daughters require PDG IDs")
         a = prepare_leptons(batch, ids)
         b = prepare_hadrons(batch, ids, classify(ids), nz=self.config.vertex_cells)
         return PreparedAcceptance(np.r_[a.lower,b.lower], np.r_[a.upper,b.upper],

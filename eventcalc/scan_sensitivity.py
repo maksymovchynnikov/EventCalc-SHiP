@@ -14,37 +14,46 @@ from eventcalc.sensitivity import (DecayBatch, Geometry, Selection, ship_selecti
                          scan_replicas, threshold_intervals)
 
 
+def resolve_experiment(card):
+    """Keep legacy SHiP defaults, but never silently discard user cuts."""
+    from eventcalc.experiments.ship import ShipResponse
+    spec=card.get('experiment', {'name':'ship'})
+    if not isinstance(spec,dict) or not isinstance(spec.get('name'),str):
+        raise ValueError("experiment must be an object with a name")
+    name=spec['name'].lower()
+    legacy={'geometry','selections'}
+    if name=='ship':
+        if set(spec)-legacy-{'name'} or (legacy & spec.keys() & card.keys()):
+            raise ValueError("Specify SHiP geometry and selections once, nested or top-level")
+        settings={**card,**spec}
+        geometry=Geometry(**settings['geometry']) if 'geometry' in settings else Geometry.ship()
+        selected=settings.get('selections')
+        return ShipResponse(geometry,tuple(Selection(**x) for x in selected) if selected is not None else ship_selections())
+    if legacy & card.keys() or set(spec)-{'name','config'}:
+        raise ValueError("Use experiment.config for non-SHiP cuts")
+    config=spec.get('config',{})
+    if name=='na62':
+        from eventcalc.experiments.na62 import NA62Response, NA62Config
+        return NA62Response(NA62Config(**config))
+    if name=='bebc':
+        from eventcalc.experiments.bebc import BEBCResponse, BEBCConfig
+        return BEBCResponse(BEBCConfig(**config))
+    if name=='charm':
+        from eventcalc.experiments.charm import CHARMResponse, CHARMConfig
+        return CHARMResponse(CHARMConfig(**config))
+    raise ValueError("experiment.name must be ship, na62, bebc or charm")
+
+
 def run(card, *, base=Path('.')):
     parameters = np.asarray(card['parameters'], float)
     ctaus = np.asarray(card['ctau_m'], float)
     scales = np.asarray(card['production_scales'], float)
     if parameters.shape != ctaus.shape or parameters.ndim != 1 or len(parameters) < 2 or np.any(~np.isfinite(parameters)) or np.any(parameters <= 0) or np.any(np.diff(parameters) <= 0):
         raise ValueError('parameters must be a strictly increasing positive grid matching ctau_m')
-    from eventcalc.experiments.ship import ShipResponse
     experiment_card=card.get('experiment', {'name':'ship'})
+    experiment = resolve_experiment(card)
     experiment_name=experiment_card['name'].lower()
-    if experiment_name=='ship':
-        geometry = Geometry(**experiment_card.get('geometry',card.get('geometry',{}))) if ('geometry' in card or 'geometry' in experiment_card) else Geometry.ship()
-        selected=experiment_card.get('selections',card.get('selections'))
-        selections=tuple(Selection(**s) for s in selected) if selected is not None else ship_selections()
-        experiment=ShipResponse(geometry,selections)
-    elif experiment_name=='na62':
-        if 'geometry' in card or 'selections' in card:
-            raise ValueError('NA62 uses its named frozen response configuration')
-        from eventcalc.experiments.na62 import NA62Response, NA62Config
-        experiment=NA62Response(NA62Config(**experiment_card.get('config',{})))
-        geometry=experiment.geometry;selections=experiment.selections
-    elif experiment_name in ('bebc','charm'):
-        if 'geometry' in card or 'selections' in card:
-            raise ValueError('Configure BEBC/CHARM through experiment.config')
-        if experiment_name=='bebc':
-            from eventcalc.experiments.bebc import BEBCResponse,BEBCConfig
-            experiment=BEBCResponse(BEBCConfig(**experiment_card.get('config',{})))
-        else:
-            from eventcalc.experiments.charm import CHARMResponse,CHARMConfig
-            experiment=CHARMResponse(CHARMConfig(**experiment_card.get('config',{})))
-        geometry=experiment.geometry;selections=experiment.selections
-    else: raise ValueError('experiment.name must be ship, na62, bebc or charm')
+    geometry, selections = experiment.geometry, experiment.selections
     input_hashes={}
     source_records=[]
     replica_seeds=[]
@@ -63,24 +72,28 @@ def run(card, *, base=Path('.')):
             paths=[source['manifest']]*count
         if len(paths)!=count:
             raise ValueError('Provide one manifest per replica')
-        sources=[ExternalProduction(base/p,mass=float(card['mass_GeV'])) for p in paths]
         expected='spectrum' if source['kind']=='external_spectrum' else 'parents'
-        if any(s.metadata['kind']!=expected for s in sources):
-            raise ValueError('External manifest kind does not match scan source kind')
-        if expected=='parents' and len({s.hashes[str(s.array_path)] for s in sources})!=count:
-            raise ValueError('Parent replicas must contain distinct independently sampled arrays')
+        seen_samples=set()
         decay_path=(base/source['decay_card']).resolve()
         input_hashes[str(decay_path)]=hashlib.sha256(decay_path.read_bytes()).hexdigest()
         config=config_from_mapping(load_card(decay_path),project_root=Path(__file__).resolve().parents[1],check_files=False)
-        for s in sources:
-            input_hashes.update(s.hashes);source_records.append(s.metadata)
         def factory(i):
+            # Load one replica at a time. Duplicate archives can differ in compression.
+            sample=ExternalProduction(base/paths[i],mass=float(card['mass_GeV']))
+            if sample.metadata['kind']!=expected:
+                raise ValueError("External manifest kind does not match scan source kind")
+            if expected=='parents':
+                if sample.sample_hash in seen_samples:
+                    raise ValueError("Parent replicas must contain distinct independently sampled arrays")
+                seen_samples.add(sample.sample_hash)
+            input_hashes.update(sample.hashes)
+            source_records.append(sample.metadata)
             seed=int(source.get('seed',1))+i
             replica_seeds.append(seed)
             adapter=RuntimeDecayAdapter(config,mass=float(source.get('decay_mass_GeV',card['mass_GeV'])),seed=seed,
                 invisible_pdgs=source.get('invisible_pdgs',[12,14,16,18,4900101]))
             input_hashes.update(adapter.input_hashes)
-            return adapter.batches(sources[i].batches(events=source.get('events',131072),seed=seed,
+            return adapter.batches(sample.batches(events=source.get('events',131072),seed=seed,
                 chunk_size=source.get('chunk_size',4096)))
     elif source['kind'] == 'provider':
         # A provider is ordinary user-supplied Python, just like a simulation
@@ -134,7 +147,7 @@ def run(card, *, base=Path('.')):
     metadata = dict(schema_version=3, response_nodes=card.get('response_nodes',8192), card=card, seconds=time.perf_counter()-start,
         experiment=experiment_card, external_sources=source_records, input_sha256=input_hashes,
         geometry=asdict(geometry) if geometry is not None else None, selections=[asdict(s) for s in selections],
-        threshold_intervals=intervals, reconstruction_efficiency=1.,
+        threshold_intervals=intervals, reconstruction_efficiency=getattr(getattr(experiment,'config',None),'efficiency',1.),
         error_scope='Standard error across independent integration replicas; excludes model and finite source-pool uncertainties.',
         units={'mass':'GeV', 'ctau':'m', 'energy':'GeV', 'events':'expected count'},
         code_sha256={p: hashlib.sha256(Path(__file__).with_name(p).read_bytes()).hexdigest()

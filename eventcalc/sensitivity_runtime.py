@@ -7,6 +7,7 @@ tables use the target front-face centre; the optional correlated backend keeps
 the recorded collision positions.
 """
 import copy
+from eventcalc.decay_runtime import decay_products
 import numpy as np
 from eventcalc.sensitivity import DecayBatch, charges_from_pdg
 
@@ -41,7 +42,7 @@ new particles must be named in invisible_pdgs in addition to neutrinos.
                                    delta=scan.config.idm_delta,power=max(4,int(np.ceil(np.log2(events)))),
                                    seed=seed,categories=categories,chunk_size=chunk_size):
             mother=batch.momenta;n=len(mother)
-            products,_=generator._decay(mother,mother)
+            products=decay_products(generator,mother)
             products=products.reshape(n,-1,6);present=products[:,:,5]!=-999
             visible=present & ~np.isin(np.abs(products[:,:,5]),np.abs(invisible_pdgs))
             daughters=products[:,:,:4].copy();daughters[~present]=0.
@@ -58,7 +59,7 @@ new particles must be named in invisible_pdgs in addition to neutrinos.
         weight=production*generator.visible_branching_ratio/events
         for offset in range(0,events,chunk_size):
             n=min(chunk_size,events-offset);mother,_=compact.momenta(n,rng)
-            products,_=generator._decay(mother,mother);products=products.reshape(n,-1,6)
+            products=decay_products(generator,mother);products=products.reshape(n,-1,6)
             present=products[:,:,5]!=-999;visible=present & ~np.isin(np.abs(products[:,:,5]),np.abs(invisible_pdgs))
             daughters=products[:,:,:4].copy();daughters[~present]=0.
             yield DecayBatch(mother,daughters,visible,np.full(n,weight),source.mass,
@@ -89,7 +90,7 @@ new particles must be named in invisible_pdgs in addition to neutrinos.
         p = np.sqrt(np.maximum(energy**2-mass**2, 0.))
         mother = np.column_stack((p*np.sin(theta)*np.cos(phi),
                                   p*np.sin(theta)*np.sin(phi), p*np.cos(theta), energy))
-        products, _ = generator._decay(mother, mother)
+        products = decay_products(generator, mother)
         products = products.reshape(n, -1, 6)
         present = products[:, :, 5] != -999
         visible = present & ~np.isin(np.abs(products[:, :, 5]), np.abs(invisible_pdgs))

@@ -4,6 +4,24 @@ import numpy as np
 from eventcalc.sensitivity import DecayBatch, charges_from_pdg
 
 
+def decay_products(generator, momenta):
+    """Assign grouped decay channels independently of parent row order.
+
+    The legacy generator emits consecutive rows for each sampled channel.
+    Randomize the parent assignment before boosting and restore the input
+    order afterwards so weights and production positions stay aligned.
+    """
+    if len(generator.selected_decay_indices) <= 1:
+        return generator._decay(momenta, momenta)[0]
+    seed = np.random.SeedSequence([generator.resolved_seed, generator._decay_block, 0xDEC0])
+    order = np.random.default_rng(seed).permutation(len(momenta))
+    shuffled = momenta[order]
+    products, _ = generator._decay(shuffled, shuffled)
+    aligned = np.empty_like(products)
+    aligned[order] = products
+    return aligned
+
+
 class RuntimeDecayAdapter:
     def __init__(self, config, *, mass, seed=1, invisible_pdgs=(12,14,16,18,4900101)):
         from simulate import _load_runtime, _make_llp
@@ -36,7 +54,7 @@ class RuntimeDecayAdapter:
         if not np.isclose(parents.mass,g.mass,rtol=1e-12,atol=0):
             raise ValueError('External parent mass differs from the propagated decay mother mass')
         n=len(parents.weights)
-        products,_=g._decay(parents.momenta,parents.momenta)
+        products=decay_products(g,parents.momenta)
         products=np.asarray(products).reshape(n,-1,6)
         present=products[:,:,5]!=-999
         ids=np.where(present,products[:,:,5],0).astype(np.int64)
@@ -49,5 +67,6 @@ class RuntimeDecayAdapter:
         return batch
 
     def batches(self, parents):
-        for batch in parents:
-            if len(batch.weights): yield self.decay(batch)
+        from eventcalc.production.external import decay_blocks
+        for batch in decay_blocks(parents):
+            yield self.decay(batch)
