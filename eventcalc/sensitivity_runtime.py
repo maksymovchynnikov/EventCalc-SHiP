@@ -8,7 +8,7 @@ the recorded collision positions.
 """
 
 import copy
-from eventcalc.decay_runtime import decay_products
+from eventcalc.decay_runtime import DEFAULT_INVISIBLE_PDGS, decay_products
 import numpy as np
 from eventcalc.sensitivity import DecayBatch, charges_from_pdg
 
@@ -20,7 +20,7 @@ def runtime_batches(
     events=131072,
     seed=1,
     chunk_size=4096,
-    invisible_pdgs=(12, 14, 16, 4900101),
+    invisible_pdgs=DEFAULT_INVISIBLE_PDGS,
     yield_per_incident=None,
 ):
     """Yield batches with no decay-position or lifetime-dependent energy cut.

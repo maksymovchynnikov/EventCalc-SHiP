@@ -28,7 +28,7 @@ def create(directory, *, events=512):
     cards = []
     frames = {
         "ship": "target front at z=0",
-        "na62": "nominal NA62 target at z=0",
+        "na62": "NA62 beamline frame, TAX at (0, -0.022, 23.07) m",
         "bebc": "BEBC dump end at z=0",
         "charm": "CHARM target reference at z=0",
     }

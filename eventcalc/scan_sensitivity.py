@@ -4,13 +4,14 @@ Run `python -m eventcalc.scan_sensitivity --help` and see SENSITIVITY.md for the
 """
 
 import argparse
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import hashlib
 import importlib
 import json
 from pathlib import Path
 import time
 import numpy as np
+from eventcalc.decay_runtime import DEFAULT_INVISIBLE_PDGS
 from eventcalc.sensitivity import (
     DecayBatch,
     Geometry,
@@ -78,6 +79,7 @@ def run(card, *, base=Path(".")):
     input_hashes = {}
     source_records = []
     replica_seeds = []
+    offset = None
     source = card["source"]
     if source["kind"] in ("external_spectrum", "external_parents"):
         from eventcalc.production.external import ExternalProduction
@@ -130,7 +132,7 @@ def run(card, *, base=Path(".")):
                 config,
                 mass=float(source.get("decay_mass_GeV", card["mass_GeV"])),
                 seed=seed,
-                invisible_pdgs=source.get("invisible_pdgs", [12, 14, 16, 18, 4900101]),
+                invisible_pdgs=source.get("invisible_pdgs", DEFAULT_INVISIBLE_PDGS),
             )
             input_hashes.update(adapter.input_hashes)
             return adapter.batches(
@@ -161,15 +163,34 @@ def run(card, *, base=Path(".")):
             load_card(path), project_root=Path(__file__).resolve().parents[1]
         )
         scan = RuntimeModelScan(config)
-        factory = lambda i: runtime_batches(
-            scan,
-            float(card["mass_GeV"]),
-            events=int(source.get("events", 131072)),
-            seed=int(source.get("seed", 1)) + i,
-            chunk_size=int(source.get("chunk_size", 4096)),
-            invisible_pdgs=source.get("invisible_pdgs", [12, 14, 16]),
-            yield_per_incident=source.get("yield_per_incident"),
-        )
+        # Bundled production uses target-relative coordinates. Only runtime
+        # sources need conversion to NA62's absolute beamline frame.
+        if experiment_name == "na62":
+            from eventcalc.experiments.na62 import ORIGIN
+
+            offset = ORIGIN
+
+        def factory(i):
+            seed = int(source.get("seed", 1)) + i
+            replica_seeds.append(seed)
+            for batch in runtime_batches(
+                scan,
+                float(card["mass_GeV"]),
+                events=int(source.get("events", 131072)),
+                seed=seed,
+                chunk_size=int(source.get("chunk_size", 4096)),
+                invisible_pdgs=source.get("invisible_pdgs", DEFAULT_INVISIBLE_PDGS),
+                yield_per_incident=source.get("yield_per_incident"),
+            ):
+                if offset is not None:
+                    origins = (
+                        np.broadcast_to(offset, (len(batch.weights), 3))
+                        if batch.origins is None
+                        else batch.origins + offset
+                    )
+                    batch = replace(batch, origins=origins)
+                yield batch
+
     elif source["kind"] == "npz":
         files = [(base / f).resolve() for f in source["replicas"]]
         if len(files) != int(card.get("replicas", 2)) or len(set(files)) != len(files):
@@ -236,6 +257,10 @@ def run(card, *, base=Path(".")):
         },
     )
     metadata["replica_seeds"] = replica_seeds
+    if source["kind"] in ("runtime", "external_spectrum", "external_parents"):
+        metadata["invisible_pdgs"] = list(source.get("invisible_pdgs", DEFAULT_INVISIBLE_PDGS))
+    if source["kind"] == "runtime" and offset is not None:
+        metadata["runtime_origin_offset_m"] = offset.tolist()
     if experiment_name == "na62":
         metadata["resolved_experiment_config"] = asdict(experiment.config)
         metadata["response_scope"] = (

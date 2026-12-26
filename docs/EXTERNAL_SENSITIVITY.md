@@ -70,7 +70,7 @@ is performed. Required common fields are:
   "energy_unit": "GeV",
   "length_unit": "m",
   "angle_unit": "rad",
-  "coordinate_frame": "nominal NA62 target at z=0; beam along +z",
+  "coordinate_frame": "NA62 beamline frame, TAX at (0, -0.022, 23.07) m; beam along +z",
   "normalization": "produced_parents_per_incident",
   "origin_m": [0, -0.022, 23.07],
   "production_probability": 1e-7
@@ -143,6 +143,15 @@ The invisible PDG default includes neutrinos and 4900101; override
 conservation check. Existing `runtime`, Python `provider`, and complete-decay
 `npz` sources remain available. Complete-decay NPZ inputs now also accept
 `pdg_ids[N,K]`, required for NA62, in addition to charges and the visibility mask.
+
+For NA62, the scanner translates bundled `runtime` production from the target
+front face to (0, −0.022, 23.07) m in beamline coordinates. This preserves
+relative collision positions in correlated samples. External manifests,
+providers and complete-decay NPZ files must already use beamline coordinates.
+The translation changes geometry only. The NA62 dump has [80 cm of copper
+followed by 240 cm of iron](https://arxiv.org/pdf/2303.08666#page=3).
+Approximating production by copper requires a separate yield prescription.
+Runtime metadata records the applied NA62 offset, replica seeds and invisible PDGs.
 
 For parameter point a, the expected yield is
 

@@ -5,6 +5,9 @@ import numpy as np
 from eventcalc.sensitivity import DecayBatch, charges_from_pdg
 
 
+DEFAULT_INVISIBLE_PDGS = (12, 14, 16, 18, 4900101)
+
+
 def decay_products(generator, momenta):
     """Assign grouped decay channels independently of parent row order.
 
@@ -24,7 +27,7 @@ def decay_products(generator, momenta):
 
 
 class RuntimeDecayAdapter:
-    def __init__(self, config, *, mass, seed=1, invisible_pdgs=(12, 14, 16, 18, 4900101)):
+    def __init__(self, config, *, mass, seed=1, invisible_pdgs=DEFAULT_INVISIBLE_PDGS):
         from simulate import _load_runtime, _make_llp
         from eventcalc.runtime_generator import RuntimeEventGenerator
         from funcs.LLP_selection import validate_masses_in_domain
